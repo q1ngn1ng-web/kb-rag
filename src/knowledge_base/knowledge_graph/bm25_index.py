@@ -49,7 +49,7 @@ class ChineseBM25Index:
         tokens = self._tokenize(query)
         scores = self._bm25.get_scores(tokens)
         ranked = sorted(
-            zip(self._chunk_ids, scores),
+            zip(self._chunk_ids, (float(s) for s in scores)),
             key=lambda x: x[1],
             reverse=True,
         )
@@ -73,7 +73,7 @@ class ChineseBM25Index:
         self._bm25 = BM25Okapi(corpus)
         self._save()
         return len(self._chunk_ids)
-    
+
     def incremental_update_for_doc(self, doc_id: str) -> int:
         """增量更新：只对新出现的 chunk 做 jieba，只重建 BM25 内部结构。
         避免重复 tokenize 历史 chunk（这是 CPU 热点）。
