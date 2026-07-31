@@ -1,0 +1,5 @@
+{
+  "typeCheckingMode": "basic",
+  "reportUnknownMemberType": "none",
+  "reportAttributeAccessIssue": "none"
+}
