@@ -126,12 +126,16 @@ def _cmd_import(args: list[str]) -> None:
     logger = _get_logger()
     config = _get_config()
 
+    if flags["engine"] and flags["engine"] not in ("pymupdf", "mineru"):
+        logger.error(f"未知 PDF 引擎: {flags['engine']}（可选: pymupdf | mineru）")
+        sys.exit(1)
+
     from knowledge_base.importers.batch import BatchImporter
 
     output_dir = Path(config.get("knowledge_graph", {}).get("working_dir", "./kb_data"))
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    importer = BatchImporter(output_dir=output_dir)
+    importer = BatchImporter(output_dir=output_dir, config=config)
 
     kg_engine = None
     if flags["index"]:

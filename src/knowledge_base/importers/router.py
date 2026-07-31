@@ -32,32 +32,50 @@ class ImportRouter:
     # Public API
     # ------------------------------------------------------------------
 
-    def route(self, file_path: Path) -> str:
+    _VALID_ENGINES = ("pymupdf", "mineru")
+
+    def route(self, file_path: Path, engine_override: str | None = None) -> str:
         """确定使用哪个引擎处理指定的 PDF 文件。
 
         决策优先级:
-        1. 配置显式指定引擎 (``config.pdf.routing.engine``)
-        2. 自动模式 (``config.pdf.routing.auto``) → 运行分类器
-        3. 默认回退 → pymupdf
+        1. 调用方显式指定 (``engine_override``，如 CLI ``--engine``)
+        2. 配置显式指定引擎 (``config.pdf.routing.engine``)
+        3. 自动模式 (``config.pdf.routing.auto``) → 运行分类器
+        4. 默认回退 → pymupdf
 
         Args:
             file_path: PDF 文件路径。
+            engine_override: 调用方显式指定的引擎（``"pymupdf"`` | ``"mineru"``），
+                优先级高于配置；``None`` 表示未指定。
 
         Returns:
             ``"pymupdf"`` 或 ``"mineru"``。
 
         Raises:
+            ValueError: 显式指定的引擎不在 ``("pymupdf", "mineru")`` 中。
             ClassifierError: 分类过程出错（文件不存在 / 无法读取等）。
         """
         routing_cfg = self.config.get("pdf", {}).get("routing", {})
-        engine_override = routing_cfg.get("engine")
+        config_engine = routing_cfg.get("engine")
         auto_mode = routing_cfg.get("auto", True)
 
-        # 1. 配置显式覆盖
-        if engine_override in ("pymupdf", "mineru"):
-            return engine_override  # type: ignore[return-value]
+        # 1. 调用方显式覆盖（最高优先级）
+        if engine_override is not None:
+            if engine_override not in self._VALID_ENGINES:
+                raise ValueError(
+                    f"未知 PDF 引擎: {engine_override}（可选: pymupdf | mineru）"
+                )
+            return engine_override
 
-        # 2. 自动分类模式
+        # 2. 配置显式覆盖
+        if config_engine is not None:
+            if config_engine not in self._VALID_ENGINES:
+                raise ValueError(
+                    f"未知 PDF 引擎: {config_engine}（可选: pymupdf | mineru）"
+                )
+            return config_engine
+
+        # 3. 自动分类模式
         if auto_mode:
             result = self.classifier.classify(file_path)
             # academic / scanned → mineru（高精度 OCR 引擎）
@@ -65,14 +83,18 @@ class ImportRouter:
                 return "mineru"
             return "pymupdf"
 
-        # 3. 默认回退（auto=False 且无覆盖时）
+        # 4. 默认回退（auto=False 且无覆盖时）
         return "pymupdf"
 
-    def import_document(self, file_path: Path) -> ImportResult:
+    def import_document(
+        self, file_path: Path, engine_override: str | None = None
+    ) -> ImportResult:
         """路由到正确的引擎并执行导入。
 
         Args:
             file_path: PDF 文件路径。
+            engine_override: 可选的引擎覆盖值（``"pymupdf"`` | ``"mineru"``），
+                优先级高于配置，如 CLI ``--engine``。
 
         Returns:
             ImportResult 包含转换后的 Markdown 文本及元数据。
@@ -80,7 +102,7 @@ class ImportRouter:
             ``success=False`` 的 ImportResult 形式返回。
         """
         try:
-            engine = self.route(file_path)
+            engine = self.route(file_path, engine_override=engine_override)
         except Exception as exc:
             return ImportResult(
                 markdown="",

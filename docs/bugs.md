@@ -388,3 +388,34 @@
   （`_render_document_list` 第 426-450 行已有 `Path(doc_path).exists()` 判断，无需修改）
 - **成效**：UI 来源文档列表正确显示真实标题：`《中国哲学原论》前六章`、`传习录（全本全注全译）`、`刻意练习：如何从新手到大师`
 - **根因关联**：底层数据问题（`file_path="unknown_source"`）见 bug #16，UI 端防御性兜底见本条
+
+---
+
+## 18. PDF 路由是死代码，`--engine` 参数静默忽略
+
+- **发现时间**：2026-07-31（架构评审时）
+- **涉及文件**：
+  - `src/knowledge_base/importers/router.py`
+  - `src/knowledge_base/importers/batch.py`
+  - `src/knowledge_base/cli.py`
+  - `src/knowledge_base/ui/app.py`
+  - `tests/test_router.py`（新增）
+- **问题现象**：
+  - `kb import --engine mineru xxx.pdf` 静默忽略参数，始终走默认引擎
+  - 默认 PDF 导入命中注册表中**后注册的** `MinerUImporter`，未配置 `mineru.api_key` 时直接失败——即不带 `--engine` 导入任何 PDF 都失败
+  - UI 上传 PDF 同样走 `MinerUImporter` 失败（`_process_document` 复制了 batch 的注册表逻辑）
+  - `batch.py` 留有遗留 TODO：`if engine and ext == ".pdf": importer = get_pdf_router(engine)`，路由从未接通
+- **产生原因**：
+  1. `PyMuPDFImporter` 和 `MinerUImporter` 都用 `@auto_register` 注册 `.pdf`，后注册者覆盖先注册者 → `get_importer(".pdf")` 返回 `MinerUImporter`
+  2. `BatchImporter.import_file` 直接走格式注册表，从未调用 `ImportRouter`（分类器 + 引擎路由整条链路是死代码）
+- **解决方案**：
+  1. `router.py`：`route()` 新增 `engine_override` 参数（优先级最高：`engine_override` > 配置 > 自动分类 > pymupdf）；显式引擎值非法时 `raise ValueError`（配置引擎非法值同理，不再静默回退）
+  2. `batch.py`：`BatchImporter` 接受 `config` 并构造 `ImportRouter`；`import_file` 中 `.pdf` 经 `import_document(file_path, engine_override=engine)` 路由，非 PDF 走原注册表逻辑
+  3. `cli.py`：`--engine` 非法值（非 pymupdf/mineru）提前报错退出
+  4. `ui/app.py`：`_process_document` 改用 `BatchImporter`，删除 50 行重复的转换/写入逻辑
+  5. 新增 `tests/test_router.py`（13 个测试）：引擎覆盖优先级、非法值校验、自动分类决策（简单→pymupdf / 学术→mineru）、batch 接入、非 PDF 不受影响
+- **成效**：
+  - 默认 PDF 正确走 pymupdf；学术/扫描文档自动路由 MinerU；`--engine` 真正生效
+  - UI 上传 PDF 与 CLI 行为一致，均自动路由
+  - 端到端验证：目录内普通 PDF 成功转 pymupdf，学术 PDF 正确路由 MinerU（未配置 API 时报明确错误）
+- **遗留**：UI 未暴露 `--engine` 选择器（需要时可给 `_process_document` 加 engine 透传）；`ImportRouter.import_document` 现已由 batch 唯一调用

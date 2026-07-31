@@ -14,6 +14,7 @@ from typing import Any
 
 from .base import get_importer, list_supported_extensions
 from .markdown_writer import write_markdown
+from .router import ImportRouter
 from ..progress import progress_iter, Timer, report_summary
 
 
@@ -23,13 +24,20 @@ class BatchImporter:
     Args:
         output_dir: 转换后 Markdown 文件的根输出目录。
         max_workers: 最大并行工作线程数。
+        config: 可选配置字典。PDF 文件通过 ``ImportRouter`` 路由
+            （``--engine`` 覆盖 > 配置 > 自动分类），非 PDF 走格式注册表。
     """
 
     def __init__(
-        self, output_dir: str | Path = "./output", max_workers: int = 4
+        self,
+        output_dir: str | Path = "./output",
+        max_workers: int = 4,
+        config: dict | None = None,
     ) -> None:
         self.output_dir = Path(output_dir)
         self.max_workers = max_workers
+        self.config = config or {}
+        self._router = ImportRouter(self.config)
 
     # ------------------------------------------------------------------
     # 公开接口
@@ -75,51 +83,66 @@ class BatchImporter:
         """导入单个文件。
 
         步骤：
-            1. 确定文件扩展名并查找已注册的导入器。
+            1. PDF 文件经 ``ImportRouter`` 路由引擎（``engine`` 参数
+               覆盖配置和自动分类）；其他格式查注册表。
             2. 实例化导入器并调用 ``convert()``。
             3. 成功后，通过 ``write_markdown()`` 写入结果。
 
         Args:
             file_path: 源文件路径。
-            engine: 可选的 PDF 路由引擎覆盖。
+            engine: 可选的 PDF 引擎覆盖（``'pymupdf'`` | ``'mineru'`` |
+                    ``None`` 表示自动路由）。非 PDF 文件忽略。
 
         Returns:
             单个结果字典。
         """
         ext = file_path.suffix.lower()
-        importer_cls = get_importer(ext)
 
-        if importer_cls is None:
-            return {
-                "file": str(file_path),
-                "status": "skip",
-                "error": f"No importer registered for extension '{ext}'",
-                "entities": 0,
-            }
+        # --- PDF：经 ImportRouter 路由（engine 覆盖 > 配置 > 自动分类）---
+        if ext == ".pdf":
+            try:
+                result = self._router.import_document(
+                    file_path, engine_override=engine
+                )
+            except Exception as exc:
+                return {
+                    "file": str(file_path),
+                    "status": "error",
+                    "error": f"PDF 路由失败: {exc}",
+                    "entities": 0,
+                }
+        else:
+            importer_cls = get_importer(ext)
 
-        # --- 实例化导入器 ---
-        # TODO: 当设置了 `engine` 时集成 PDF 文档路由器
-        # 例如：if engine and ext == ".pdf": importer = get_pdf_router(engine)
-        try:
-            importer = importer_cls()
-        except Exception as exc:
-            return {
-                "file": str(file_path),
-                "status": "error",
-                "error": f"Failed to instantiate importer: {exc}",
-                "entities": 0,
-            }
+            if importer_cls is None:
+                return {
+                    "file": str(file_path),
+                    "status": "skip",
+                    "error": f"No importer registered for extension '{ext}'",
+                    "entities": 0,
+                }
 
-        # --- 转换 ---
-        try:
-            result = importer.convert(file_path)
-        except Exception as exc:
-            return {
-                "file": str(file_path),
-                "status": "error",
-                "error": str(exc),
-                "entities": 0,
-            }
+            # --- 实例化导入器 ---
+            try:
+                importer = importer_cls()
+            except Exception as exc:
+                return {
+                    "file": str(file_path),
+                    "status": "error",
+                    "error": f"Failed to instantiate importer: {exc}",
+                    "entities": 0,
+                }
+
+            # --- 转换 ---
+            try:
+                result = importer.convert(file_path)
+            except Exception as exc:
+                return {
+                    "file": str(file_path),
+                    "status": "error",
+                    "error": str(exc),
+                    "entities": 0,
+                }
 
         if not result.success:
             return {

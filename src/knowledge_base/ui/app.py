@@ -51,75 +51,32 @@ def _process_document(file_path: Path, doc_id: str | None = None) -> dict[str, A
     Returns:
         结果字典，包含 file / status / error / entities 键。
     """
-    from knowledge_base.importers.base import get_importer
-    from knowledge_base.importers.markdown_writer import write_markdown
     from knowledge_base.config import load_config
+    from knowledge_base.importers.batch import BatchImporter
 
-    ext = file_path.suffix.lower()
-    importer_cls = get_importer(ext)
-
-    if importer_cls is None:
-        return {
-            "file": str(file_path),
-            "status": "skip",
-            "error": f"不支持的文件格式: {ext}",
-            "entities": 0,
-        }
-
-    try:
-        importer = importer_cls()
-    except Exception as exc:
-        return {
-            "file": str(file_path),
-            "status": "error",
-            "error": f"导入器实例化失败: {exc}",
-            "entities": 0,
-        }
-
-    # 转换
-    try:
-        result = importer.convert(file_path)
-    except Exception as exc:
-        return {
-            "file": str(file_path),
-            "status": "error",
-            "error": str(exc),
-            "entities": 0,
-        }
-
-    if not result.success:
-        return {
-            "file": str(file_path),
-            "status": "error",
-            "error": result.error or "转换失败",
-            "entities": 0,
-        }
-
-    # 写 Markdown 文件（持久化）
     config = load_config()
     output_dir = (
         Path(config.get("knowledge_graph", {}).get("working_dir", "./kb_data"))
         / "imports"
     )
-    try:
-        write_markdown(result, output_dir, file_path)
-    except Exception as exc:
-        return {
-            "file": str(file_path),
-            "status": "error",
-            "error": f"写入 Markdown 失败: {exc}",
-            "entities": 0,
-        }
+
+    # 转换 + 写 Markdown（PDF 经 ImportRouter 自动路由 pymupdf/mineru）
+    result = BatchImporter(output_dir=output_dir, config=config).import_file(file_path)
+    if result["status"] != "ok":
+        return result
 
     # 索引到知识图谱
     engine = _get_engine()
     doc_id = doc_id or file_path.stem
-    metadata = result.metadata or {}
-    if "source_path" not in metadata:
-        metadata["source_path"] = str(file_path)
+    md_path = output_dir / f"{file_path.stem}.md"
+    content = md_path.read_text(encoding="utf-8")
+    from knowledge_base.utils import strip_frontmatter
+
+    _, body = strip_frontmatter(content)
+    metadata = {"title": doc_id, "source_path": str(file_path)}
 
     try:
-        entity_count = engine.index_document(doc_id, result.markdown, metadata)
+        entity_count = engine.index_document(doc_id, body, metadata)
     except Exception as exc:
         return {
             "file": str(file_path),
