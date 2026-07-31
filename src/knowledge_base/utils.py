@@ -37,24 +37,22 @@ def strip_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     body = "\n".join(lines[end_idx + 1:])
     return frontmatter, body
 
-
 def _parse_simple_yaml(lines: list[str]) -> dict[str, Any]:
     """简单的 YAML frontmatter 解析（不依赖 PyYAML，仅处理标量值）。"""
     result: dict[str, Any] = {}
     current_key: str | None = None
-    current_list: list[str] | None = None
 
     for line in lines:
-        # 跳过空行
         if not line.strip():
             continue
 
-        # 列表项（缩进的 - value）
+        # 列表项
         list_match = re.match(r"^\s+-\s+(.+)$", line)
         if list_match and current_key is not None:
-            result.setdefault(current_key, [])
-            if isinstance(result[current_key], list):
-                result[current_key].append(list_match.group(1).strip())
+            key: str = current_key   # 显式类型窄化，彻底安抚 Pylance
+            if key not in result or not isinstance(result.get(key), list):
+                result[key] = []
+            result[key].append(list_match.group(1).strip())
             continue
 
         # 键值对
@@ -63,13 +61,11 @@ def _parse_simple_yaml(lines: list[str]) -> dict[str, Any]:
             current_key = kv_match.group(1)
             value = kv_match.group(2).strip()
             if value:
-                # 去除引号
                 value = value.strip("\"'")
                 result[current_key] = value
             else:
-                # 值可能为空（后面可能跟列表）
                 result[current_key] = []
-            current_list = None
+            continue
 
     return result
 
